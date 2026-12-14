@@ -106,8 +106,10 @@ void MagnetPlan_for_each_strength(MagnetPlan plan, F f) {
     }
 }
 
-// A plan for the time of a TPSA track call, its TPSAs owned here: made after
-// the TPSA default scope (xt_tpsa::default_scope), freed before it ends
+// Each magnetic element, when tracking, gets a plan. When TPSA tracking is
+// enabled the TPSA fields of the plan must be initialised at the beginning
+// and destroyed at the end of tracking of said element. TPSAs are created
+// on the xt_tpsa::default_scope only for the lifetime of the plan.
 struct MagnetPlanTpsaStorage {
     // Reserve zeroed memory for the Xobjects plan, aligned for its 8-byte fields.
     // This reserves space for the TPSA objects but does not construct them.
