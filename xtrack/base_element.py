@@ -814,9 +814,10 @@ class BeamElement(xo.HybridClass, metaclass=MetaBeamElement):
         plan_kwargs = {}
         if self._prepare_plan_kernel_name is not None:
             # A magnet: prepare its plan, then track the particles through it
-            plan = self.__dict__.get('_track_magnet_plan')
+            plan = getattr(self, '_track_magnet_plan', None)
             if plan is None or plan._context is not context:
-                plan = self.__dict__['_track_magnet_plan'] = MagnetPlan(_context=context)
+                plan = MagnetPlan(_context=context)
+                self._track_magnet_plan = plan
             context.kernels[self._prepare_plan_kernel_name](
                 el=self._xobject, plan=plan, io_buffer=io_buffer_arr)
             plan_kwargs['magnet_plan'] = plan
