@@ -11,20 +11,18 @@
 #include <new>
 #endif
 
-// Plan types and accessors are generated from xtrack/magnet_plans.py.
-
 // The arrays the plan refers to are held by address: the multipoles (of the
 // element or knl_tot of the plan), the radiation record
-#define MAGNET_PLAN_ADDR(ptr) ((int64_t)(size_t)(ptr))
+#define MAGNET_PLAN_ADDR(ptr) ((int64_t)(uintptr_t)(ptr))
 
 GPUFUN XT_INLINE
 const xt_float_or_tpsa* MagnetField_knl(const MagnetField field) {
-    return (const xt_float_or_tpsa*)(size_t)MagnetField_get_knl(field);
+    return (const xt_float_or_tpsa*)(uintptr_t)MagnetField_get_knl(field);
 }
 
 GPUFUN XT_INLINE
 const xt_float_or_tpsa* MagnetField_ksl(const MagnetField field) {
-    return (const xt_float_or_tpsa*)(size_t)MagnetField_get_ksl(field);
+    return (const xt_float_or_tpsa*)(uintptr_t)MagnetField_get_ksl(field);
 }
 
 
@@ -32,7 +30,7 @@ const xt_float_or_tpsa* MagnetField_ksl(const MagnetField field) {
 #if !defined(XTRACK_TPSA_TRACK) && !defined(XTRACK_MULTIPOLE_NO_SYNRAD)
 GPUFUN XT_INLINE
 SynchrotronRadiationRecordData MagnetBody_radiation_record(const MagnetBody body) {
-    return (SynchrotronRadiationRecordData)(size_t)MagnetBody_get_radiation_record(body);
+    return (SynchrotronRadiationRecordData)(uintptr_t)MagnetBody_get_radiation_record(body);
 }
 #endif
 
