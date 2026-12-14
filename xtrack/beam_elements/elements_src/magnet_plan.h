@@ -110,27 +110,40 @@ void MagnetPlan_for_each_strength(MagnetPlan plan, F f) {
 // enabled the TPSA fields of the plan must be initialised at the beginning
 // and destroyed at the end of tracking of said element. TPSAs are created
 // on the xt_tpsa::default_scope only for the lifetime of the plan.
+
+// Moreover, in TPSA tracking mode, there is no array of precomputed plans:
+// this would be needlessly expensive in terms of TPSA allocations. Instead
+// one plan is reused throughout (this wouldn't work on GPU, but is define
+// when we synchronise after each element, like we do on CPU).
+
+// The following class stores the reusable plan and acts as a limited TPSA
+// scope for the plan's fields.
 struct MagnetPlanTpsaStorage {
-    // Reserve zeroed memory for the Xobjects plan, aligned for its 8-byte fields.
-    // This reserves space for the TPSA objects but does not construct them.
-    alignas(8) char data[MAGNET_PLAN_SIZE] = {};
+    // Since we allocate the tpsa in-place in double*, let's check that
+    // we don't overwrite anything due to non-standard compiler behaviour.
+    static_assert(sizeof(xt_tpsa::tpsa) == sizeof(double),
+                  "TPSA objects must fit in magnet plan strength slots");
+    static_assert(alignof(xt_tpsa::tpsa) <= alignof(double),
+                  "TPSA alignment must fit magnet plan strength slots");
+
+    // Plan's storage
+    alignas(8) char _plan[MAGNET_PLAN_SIZE] = {};
 
     MagnetPlanTpsaStorage() {
-        // The generated accessors expose strength slots as double*, but during TPSA
-        // tracking each slot holds an xt_float_or_tpsa object instead of a double.
-        // "Placement new" constructs that object at the existing address p; it does
-        // not allocate another slot. The zero-valued TPSA uses the active default
-        // prototype, just as xt_float_or_tpsa value = 0. would elsewhere in tracking.
+        // In the plan the strengths are doubles, but when TPSA tracking,
+        // similarly to magnets, these will store TPSA addresses. We must
+        // allocate them and initialise to zero.
         MagnetPlan_for_each_strength(plan(), [](double* p) {
-            new (p) xt_float_or_tpsa(0.);
+            // Allocate a zero tpsa in-place of the double*
+            new (p) xt_tpsa::tpsa(0.);
         });
     }
 
     ~MagnetPlanTpsaStorage() {
-        // Call each TPSA's destructor to release its coefficient storage. The slots
-        // themselves belong to data above, so we must not call delete on them.
+        // Call each TPSA's destructor to release the coefficient storage.
         MagnetPlan_for_each_strength(plan(), [](double* p) {
-            XT_FLOAT_OR_TPSA_REF(p).~xt_float_or_tpsa();
+            auto* value = reinterpret_cast<xt_tpsa::tpsa*>(p);
+            value->~tpsa();
         });
     }
 
@@ -141,9 +154,9 @@ struct MagnetPlanTpsaStorage {
 
     // Expose the memory through the generated Xobjects plan API, without copying it.
     MagnetPlan plan() {
-        return (MagnetPlan)(void*)data;
+        return reinterpret_cast<MagnetPlan>(_plan);
     }
 };
-#endif
+#endif // XTRACK_TPSA_TRACK
 
 #endif // XTRACK_MAGNET_PLAN_H
