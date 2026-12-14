@@ -109,18 +109,38 @@ void MagnetPlan_for_each_strength(MagnetPlan plan, F f) {
 // A plan for the time of a TPSA track call, its TPSAs owned here: made after
 // the TPSA default scope (xt_tpsa::default_scope), freed before it ends
 struct MagnetPlanTpsaStorage {
+    // Reserve zeroed memory for the Xobjects plan, aligned for its 8-byte fields.
+    // This reserves space for the TPSA objects but does not construct them.
     alignas(8) char data[MAGNET_PLAN_SIZE] = {};
+
     MagnetPlanTpsaStorage() {
-        MagnetPlan_for_each_strength(plan(), [](double* p) { new (p) xt_float_or_tpsa(0.); });
+        // The generated accessors expose strength slots as double*, but during TPSA
+        // tracking each slot holds an xt_float_or_tpsa object instead of a double.
+        // "Placement new" constructs that object at the existing address p; it does
+        // not allocate another slot. The zero-valued TPSA uses the active default
+        // prototype, just as xt_float_or_tpsa value = 0. would elsewhere in tracking.
+        MagnetPlan_for_each_strength(plan(), [](double* p) {
+            new (p) xt_float_or_tpsa(0.);
+        });
     }
+
     ~MagnetPlanTpsaStorage() {
+        // Call each TPSA's destructor to release its coefficient storage. The slots
+        // themselves belong to data above, so we must not call delete on them.
         MagnetPlan_for_each_strength(plan(), [](double* p) {
             XT_FLOAT_OR_TPSA_REF(p).~xt_float_or_tpsa();
         });
     }
+
+    // Copying the raw bytes would make two plans own the same TPSA coefficient
+    // storage, which would then be freed twice. Disable copying and assignment.
     MagnetPlanTpsaStorage(const MagnetPlanTpsaStorage&) = delete;
     MagnetPlanTpsaStorage& operator=(const MagnetPlanTpsaStorage&) = delete;
-    MagnetPlan plan() { return (MagnetPlan)(void*)data; }
+
+    // Expose the memory through the generated Xobjects plan API, without copying it.
+    MagnetPlan plan() {
+        return (MagnetPlan)(void*)data;
+    }
 };
 #endif
 
