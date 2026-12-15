@@ -18,7 +18,7 @@
 
 
 // Settings of a magnet (or of a slice of it) for track_magnet_particles,
-// filled by the element; the faces are set in the plan (MagnetPlan_new_face).
+// filled by the element; the faces are set directly in the plan.
 typedef struct MagnetSettings_s {
     double weight;
     double length;

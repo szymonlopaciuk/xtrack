@@ -20,9 +20,9 @@ void Magnet_prepare_magnet(
 ) {
 
     const uint8_t backtrack = LocalParticle_check_track_flag(part0, XS_FLAG_BACKTRACK);
-    MagnetFace entry_face = MagnetPlan_new_face(plan, 0, backtrack);
+    MagnetFace entry_face = MagnetPlan_set_entry_face(plan, backtrack);
     EDGE_LOAD_BEND(entry_face, MagnetData_get_, el, entry);
-    MagnetFace exit_face = MagnetPlan_new_face(plan, 1, backtrack);
+    MagnetFace exit_face = MagnetPlan_set_exit_face(plan, backtrack);
     EDGE_LOAD_BEND(exit_face, MagnetData_get_, el, exit);
 
     // clang-format off
