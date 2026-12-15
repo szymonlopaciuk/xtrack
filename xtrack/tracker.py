@@ -20,7 +20,7 @@ from .general import DEPRECATION_INFO_PREP_1_0, _pkg_root
 from .internal_record import new_io_buffer
 from .line import Line, _is_collective, _is_thick
 from .line import freeze_longitudinal as _freeze_longitudinal
-from .magnet_plans import MagnetPlanArray, MagnetPlans, plan_source, track_line_cases
+from .magnet_plans import MagnetPlanArray, MagnetPlans, plan_source
 from .pipeline import PipelineStatus
 from .progress_indicator import progress
 from .synctime import _SyncTimeController
@@ -850,9 +850,9 @@ class Tracker:
         src_lines.append(plan_source(magnet_kernel_classes))
         src_lines.append(
             r"""
-            /*gpukern*/
+            GPUKERN
             void track_line(
-                /*gpuglmem*/ int8_t* buffer,
+                GPUGLMEM int8_t* buffer,
                              ElementRefData elem_ref_data,
 #ifndef XTRACK_TPSA_TRACK
                              ParticlesData particles,
@@ -867,16 +867,16 @@ class Tracker:
                              int flag_monitor,
                              int num_ele_line,
                              double line_length,
-                /*gpuglmem*/ int8_t* buffer_tbt_monitor,
+                GPUGLMEM int8_t* buffer_tbt_monitor,
                              int64_t offset_tbt_monitor,
-                /*gpuglmem*/ int8_t* buffer_multi_element_monitor,
+                GPUGLMEM int8_t* buffer_multi_element_monitor,
                              int64_t offset_multi_element_monitor,
-                /*gpuglmem*/ int8_t* io_buffer,
+                GPUGLMEM int8_t* io_buffer,
                              uint64_t track_flags
 #ifndef XTRACK_TPSA_TRACK
                              ,
                              ArrNMagnetPlan magnet_plans,
-                /*gpuglmem*/ int64_t* magnet_plan_slots
+                GPUGLMEM int64_t* magnet_plan_slots
 #endif
                              ){
 
@@ -924,7 +924,7 @@ class Tracker:
             lpart.track_flags = track_flags;
             lpart.line_length = line_length;
 
-            /*gpuglmem*/ int8_t* tbt_mon_pointer =
+            GPUGLMEM int8_t* tbt_mon_pointer =
                             buffer_tbt_monitor + offset_tbt_monitor;
             ParticlesMonitorData tbt_monitor =
                             (ParticlesMonitorData) tbt_mon_pointer;
@@ -957,7 +957,7 @@ class Tracker:
 
 #endif
 
-            /*gpuglmem*/ int8_t* multi_elem_mon_pointer =
+            GPUGLMEM int8_t* multi_elem_mon_pointer =
                     buffer_multi_element_monitor + offset_multi_element_monitor;
             MultiElementMonitorData tbt_multi_elem_monitor =
                     (MultiElementMonitorData) multi_elem_mon_pointer;
@@ -1010,7 +1010,8 @@ class Tracker:
 
                         // Get the pointer to and the type id of the `elem_idx`th
                         // element in `element_ref_data.elements`:
-                        /*gpuglmem*/ void* el = ElementRefData_member_elements(elem_ref_data, elem_idx);
+                        GPUGLMEM void* el = ElementRefData_member_elements(
+                            elem_ref_data, elem_idx);
                         int64_t elem_type = ElementRefData_typeid_elements(elem_ref_data, elem_idx);
 
                         switch(elem_type){
@@ -1020,7 +1021,7 @@ class Tracker:
         magnet_ids = [ii for ii, _ in magnet_kernel_classes]
         for ii, cc in enumerate(kernel_element_classes):
             if ii in magnet_ids:
-                continue  # track_line_cases
+                continue  # Magnets share the branch below.
             ccnn = cc.__name__.replace("Data", "")
             src_lines.append(
                 f"""
@@ -1051,7 +1052,29 @@ class Tracker:
                             break;"""
             )
 
-        src_lines.append(track_line_cases(magnet_ids))
+        if magnet_ids:
+            for type_id in magnet_ids:
+                src_lines.append(f"                        case {type_id}:")
+            src_lines.append(
+                """
+                        {
+#ifdef XTRACK_TPSA_TRACK
+                            // Prepare the TPSA plan of this magnet.
+                            const MagnetPlan plan = magnet_plan_tpsa.plan();
+                            prepare_magnet_plan(el, elem_type, plan, &lpart);
+#else
+                            // The plan prepared for this track call
+                            const MagnetPlan plan = ArrNMagnetPlan_getp1(
+                                magnet_plans, magnet_plan_slots[elem_idx]);
+#endif
+                            track_magnet_particles(&lpart, plan);
+                            #ifdef XTRACK_GLOBAL_XY_LIMIT
+                            if (MagnetPlan_get_is_thick(plan)) global_aperture_check(&lpart);
+                            #endif
+                            break;
+                        }
+                """
+            )
 
         src_lines.append(
             r"""

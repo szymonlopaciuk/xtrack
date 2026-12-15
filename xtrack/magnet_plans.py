@@ -25,10 +25,9 @@ is a magnet if it sets ``_magnet_plan = True``.
 When things happen
 ------------------
 - When the track kernel is built (``Tracker._compile_kernel_from_classes``):
-  ``plan_source`` adds the C of the plans to the kernel source, and
-  ``track_line_cases`` adds the magnet cases to the element switch of
-  ``track_line``. The tracker keeps the kernel that fills the plans with
-  the track kernel of the same build.
+  ``plan_source`` adds the C of the plans to the kernel source. The tracker
+  adds the magnet cases to the element switch of ``track_line`` and keeps
+  the kernel that fills the plans with the track kernel of the same build.
 - At the first track call of a tracker (``MagnetPlans``): one plan is
   allocated per magnet of the line. Only the positions of the magnets in the
   line are used.
@@ -59,9 +58,6 @@ Exceptions
 import numpy as np
 import xobjects as xo
 
-from .general import _pkg_root
-
-_PLANS_HEADER = _pkg_root.joinpath("headers/track_magnet_plans.h")
 
 # Plan representation: Xobjects structs, accessed in C through magnet_plan.h.
 # _FLOAT_OR_TPSA marks scalar/TPSA storage (XT_FLOAT_OR_TPSA_REF in common.h).
@@ -218,76 +214,40 @@ MagnetPlanArray = MagnetPlan[:]
 def plan_source(magnet_classes):
     """Return the C source of the plans, for the track kernel.
 
-    It is made of two parts:
-
-    - the function ``prepare_magnet_plan``, a switch from the type id of an
-      element to the ``<Class>_prepare_plan`` of its class. It is generated
-      here, because the type ids depend on the classes of the build;
-    - the header headers/track_magnet_plans.h, with the kernel
-      ``prepare_magnet_plans``. The header is inlined rather than included, so
-      that xobjects specializes its kernel for the context like the rest of
-      the source.
+    Generate ``prepare_magnet_plan``, which dispatches to each element's
+    ``<Class>_prepare_plan`` using the type ids of this build. Then include
+    ``track_magnet_plans.h``, which defines the bulk preparation kernel.
 
     Without magnets, there is no plan source and no prepare kernel.
     """
     if not magnet_classes:
         return ""
-    header = _PLANS_HEADER.read_text()
 
-    cases = "\n".join(
-        f"""    case {ii}:
-        {cc.__name__.replace("Data", "")}_prepare_plan(({cc.__name__})el, plan, part);
-        break;"""
-        for ii, cc in magnet_classes)
+    cases = []
+    for ii, cc in magnet_classes:
+        xo_name = cc.__name__
+        base_name = xo_name.replace('Data', '')
+        case = f"case {ii}: {base_name}_prepare_plan(({xo_name}) el, plan, part); break;"
+        cases.append(case)
+
     return f"""
-// Fill the plan of the element el, of type id elem_type
-GPUFUN
-void prepare_magnet_plan(
-    /*gpuglmem*/ void* el,
-    int64_t elem_type,
-    MagnetPlan plan,
-    LocalParticle* part
-) {{
-    switch (elem_type) {{
-{cases}
+    #include "xtrack/headers/track.h"
+
+    // Fill the plan of the element el, of type id elem_type
+    GPUFUN
+    void prepare_magnet_plan(
+        GPUGLMEM void* el,
+        int64_t elem_type,
+        MagnetPlan plan,
+        LocalParticle* part
+    ) {{
+        switch (elem_type) {{
+            {'\n'.join(cases)}
+        }}
     }}
-}}
-""" + header
 
-
-def track_line_cases(magnet_ids):
-    """Return the cases of the element switch of ``track_line`` for the
-    magnets, given their type ids.
-
-    All magnets take the same branch: get the plan, then track the particles
-    through it. Only where the plan comes from differs: its slot, or, in TPSA
-    tracking, a plan made at the magnet. The global aperture is checked after
-    the statically thick classes (``is_thick``), as in the other
-    elements. The indentation matches the generated ``track_line``.
+    #include "xtrack/headers/track_magnet_plans.h"
     """
-    if not magnet_ids:
-        return ""
-    case_labels = "\n".join(
-        f"                        case {ii}:" for ii in magnet_ids)
-    return f"""
-{case_labels}
-                        {{
-#ifdef XTRACK_TPSA_TRACK
-                            // Prepare the TPSA plan of this magnet.
-                            const MagnetPlan plan = magnet_plan_tpsa.plan();
-                            prepare_magnet_plan(el, elem_type, plan, &lpart);
-#else
-                            // The plan prepared for this track call
-                            const MagnetPlan plan = ArrNMagnetPlan_getp1(
-                                magnet_plans, magnet_plan_slots[elem_idx]);
-#endif
-                            track_magnet_particles(&lpart, plan);
-                            #ifdef XTRACK_GLOBAL_XY_LIMIT
-                            if (MagnetPlan_get_is_thick(plan)) global_aperture_check(&lpart);
-                            #endif
-                            break;
-                        }}
-"""
 
 
 class MagnetPlans:
