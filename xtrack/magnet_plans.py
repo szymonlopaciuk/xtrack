@@ -27,8 +27,8 @@ When things happen
 - When the track kernel is built (``Tracker._compile_kernel_from_classes``):
   ``plan_source`` adds the C of the plans to the kernel source, and
   ``track_line_cases`` adds the magnet cases to the element switch of
-  ``track_line``. ``attach_prepare_kernel`` keeps the kernel that fills the
-  plans with the track kernel of the same build.
+  ``track_line``. The tracker keeps the kernel that fills the plans with
+  the track kernel of the same build.
 - At the first track call of a tracker (``MagnetPlans``): one plan is
   allocated per magnet of the line. Only the positions of the magnets in the
   line are used.
@@ -40,9 +40,11 @@ When things happen
 
 Inspecting a plan
 -----------------
-``Tracker.get_magnet_plan(name)`` prepares the plan of one magnet and returns
-it as a nested dict. In TPSA tracking the plan holds TPSAs, owned by C
-(``MagnetPlanTpsaStorage``), and is not inspected.
+``tracker._magnet_plans`` holds the scalar plans used for tracking.
+Its ``get(element_index)`` method returns the stored plan without preparing it.
+Only slots used by a track call are refreshed. Before the first scalar track
+call, ``tracker._magnet_plans`` is ``None``. TPSA plans are temporary and are
+not stored on the tracker.
 
 Exceptions
 ----------
@@ -65,15 +67,15 @@ _PLANS_HEADER = _pkg_root.joinpath("headers/track_magnet_plans.h")
 # _FLOAT_OR_TPSA marks scalar/TPSA storage (XT_FLOAT_OR_TPSA_REF in common.h).
 # Multipole arrays and radiation records are stored by address.
 _FLOAT_OR_TPSA = xo.Float64
-_ADDR = xo.Int64
+_PTR = xo.Int64
 
 
 class MagnetField(xo.Struct):
     knorm = _FLOAT_OR_TPSA[4]  # MAGNET_K_ORDER + 1
     kskew = _FLOAT_OR_TPSA[4]
     k_order = xo.Int64
-    knl = _ADDR
-    ksl = _ADDR
+    knl = _PTR
+    ksl = _PTR
     kl_order = xo.Int64
     knl_scale = xo.Float64
     length = xo.Float64
@@ -169,7 +171,7 @@ class MagnetBody(xo.Struct):
     dks_ds = xo.Float64
     h_radiation = xo.Float64
     radiation_flag = xo.Int64
-    radiation_record = _ADDR
+    radiation_record = _PTR
 
 
 class MagnetTransform(xo.Struct):
@@ -211,17 +213,6 @@ class MagnetPlan(xo.Struct):
 MagnetPlan._extra_c_sources = [f'#define MAGNET_PLAN_SIZE ({MagnetPlan._size})']
 
 MagnetPlanArray = MagnetPlan[:]
-
-
-def magnet_classes(kernel_element_classes):
-    """Return the magnets among the element classes of a kernel.
-
-    Returns a list of ``(type_id, class)``, where ``type_id`` is the index of
-    the class in ``kernel_element_classes``, i.e. its type id in the kernel.
-    The classes are xobjects structs or, from a prebuilt kernel, the elements.
-    """
-    return [(ii, cc) for ii, cc in enumerate(kernel_element_classes)
-            if vars(getattr(cc, '_DressingClass', cc)).get('_magnet_plan', False)]
 
 
 def plan_source(magnet_classes):
@@ -299,52 +290,6 @@ def track_line_cases(magnet_ids):
 """
 
 
-def static_thick(cls):
-    """Whether the class declares ``isthick = True`` literally (not a property)."""
-    return vars(cls._DressingClass).get('_isthick') is True
-
-
-def track_line_args():
-    """Return the arguments that the plans add to ``track_line``: the plans,
-    and the slot of each element."""
-    return [
-        xo.Arg(MagnetPlanArray, name="magnet_plans"),
-        xo.Arg(xo.Int64, pointer=True, name="magnet_plan_slots"),
-    ]
-
-
-def prepare_kernel_description(tracker_data_type):
-    """Return the description of the kernel ``prepare_magnet_plans``
-    (headers/track_magnet_plans.h), which fills the plans."""
-    return xo.Kernel(
-        c_name='prepare_magnet_plans',
-        args=[
-            xo.Arg(xo.Int8, pointer=True, name="buffer"),
-            xo.Arg(tracker_data_type, name="tracker_data"),
-            xo.Arg(MagnetPlanArray, name="magnet_plans"),
-            xo.Arg(xo.Int64, pointer=True, name="magnet_plan_elements"),
-            xo.Arg(xo.Int64, name="first_plan"),
-            xo.Arg(xo.Int64, name="num_plans"),
-            xo.Arg(xo.Int8, pointer=True, name="io_buffer"),
-            xo.Arg(xo.UInt64, name="track_flags"),
-        ],
-        n_threads='num_plans',
-    )
-
-
-def attach_prepare_kernel(kernels):
-    """Return the track kernel of a build, with the prepare kernel of the
-    same build attached as ``prepare_magnet_plans``.
-
-    The two must stay together: the switch in the prepare kernel uses the type
-    ids of its build. Track kernels are cached and can be shared between
-    trackers (``Tracker.track_kernel``), so the prepare kernel goes with them.
-    """
-    track_line = kernels['track_line']
-    track_line.prepare_magnet_plans = kernels.get('prepare_magnet_plans')
-    return track_line
-
-
 class MagnetPlans:
     """The plans of the magnets of a line, one slot per magnet.
 
@@ -384,9 +329,8 @@ class MagnetPlans:
         """Fill the plans of the magnets in ``[ele_start, ele_stop)`` from the
         current values of their attributes.
 
-        Runs the prepare kernel attached to ``track_kernel``
-        (``attach_prepare_kernel``). Does nothing if there is no magnet in the
-        range.
+        Runs the prepare kernel attached to ``track_kernel``. Does nothing
+        if there is no magnet in the range.
         """
         first, stop = np.searchsorted(self.element_of_slot,
                                       [ele_start, ele_stop])
@@ -403,7 +347,7 @@ class MagnetPlans:
             track_flags=track_flags,
         )
 
-    def read(self, element_index):
+    def get(self, element_index):
         """Return the plan of the element ``element_index`` of the line, as it
         is in its slot (a ``MagnetPlan``)."""
         slot = np.searchsorted(self.element_of_slot, element_index)

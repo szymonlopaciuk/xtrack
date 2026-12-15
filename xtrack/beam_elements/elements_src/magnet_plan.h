@@ -62,13 +62,19 @@ MagnetFace MagnetPlan_face(MagnetPlan plan, const uint8_t is_exit_face, const ui
                                        : MagnetPlan_getp_second_face(plan);
 }
 
-// A face of the element, reset, for the element to set before MagnetPlan_prepare
+// Reset the physical entry face before the element fills its settings.
 GPUFUN XT_INLINE
-MagnetFace MagnetPlan_new_face(
-    MagnetPlan plan, const uint8_t is_exit_face, const uint8_t backtrack
-) {
-    const MagnetFace face = MagnetPlan_face(plan, is_exit_face, backtrack);
-    MagnetFace_reset(face, is_exit_face);
+MagnetFace MagnetPlan_set_entry_face(MagnetPlan plan, const uint8_t backtrack) {
+    const MagnetFace face = MagnetPlan_face(plan, 0, backtrack);
+    MagnetFace_reset(face, 0);
+    return face;
+}
+
+// Reset the physical exit face before the element fills its settings.
+GPUFUN XT_INLINE
+MagnetFace MagnetPlan_set_exit_face(MagnetPlan plan, const uint8_t backtrack) {
+    const MagnetFace face = MagnetPlan_face(plan, 1, backtrack);
+    MagnetFace_reset(face, 1);
     return face;
 }
 

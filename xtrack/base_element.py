@@ -576,6 +576,7 @@ class MetaBeamElement(xo.MetaHybridClass):
         new_class = xo.MetaHybridClass.__new__(cls, name, bases, data)
 
         # Attach some information to the class
+        new_class._magnet_plan = magnet_plan
         new_class._track_kernel_name = track_kernel_name
         new_class._track_kernel_name_tpsa = track_kernel_name_tpsa
         new_class._prepare_plan_kernel_name = prepare_plan_kernel_name

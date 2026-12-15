@@ -664,7 +664,7 @@ void MagnetSettings_init_default(MagnetSettings* s) {
 // Prepare a magnet, or a slice of it (weight: its fraction of the length),
 // for track_magnet_particles: its first face, its body and its second face, in
 // the order of the direction of travel. The settings of the faces, in the
-// element frame, are already in the plan (MagnetPlan_new_face). The caller
+// element frame, are already in the plan. The caller
 // adds the misalignment (X_prepare_plan). Reads only the track flags of part0.
 // Runs once per element (prepare_magnet_plans), not per particle: not
 // inlined, so the kernel holds one copy, not one per magnet class.

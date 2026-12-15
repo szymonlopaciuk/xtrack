@@ -14,13 +14,13 @@ from scipy.constants import c as clight
 
 import xtrack as xt
 
-from . import magnet_plans as _mp
 from .base_element import _handle_per_particle_blocks
 from .beam_elements import Drift
 from .general import DEPRECATION_INFO_PREP_1_0, _pkg_root
 from .internal_record import new_io_buffer
 from .line import Line, _is_collective, _is_thick
 from .line import freeze_longitudinal as _freeze_longitudinal
+from .magnet_plans import MagnetPlanArray, MagnetPlans, plan_source, track_line_cases
 from .pipeline import PipelineStatus
 from .progress_indicator import progress
 from .synctime import _SyncTimeController
@@ -740,6 +740,10 @@ class Tracker:
                 )
 
             if kernel_info:
+                kernel_element_classes = [
+                    cc if issubclass(cc, xo.Struct) else cc._XoStruct
+                    for cc in kernel_info['tracker_element_classes']
+                ]
                 particle_data_class = None
                 include_auxiliary_kernels = True
                 if self.config.XTRACK_TPSA_TRACK:
@@ -753,14 +757,14 @@ class Tracker:
                 else:
                     preload_libraries = ()
                 kernel_description = self.get_kernel_descriptions(
-                    kernel_element_classes=kernel_info['tracker_element_classes'],
+                    kernel_element_classes=kernel_element_classes,
                     particle_data_class=particle_data_class,
                     include_auxiliary_kernels=include_auxiliary_kernels,
                 )
                 if self.config.XTRACK_TPSA_TRACK:
                     kernel_description.update(
                         self._tpsa_element_kernel_descriptions(
-                            kernel_info['tracker_element_classes']))
+                            kernel_element_classes))
                 kernels = self._context.kernels_from_file(
                     module_name=kernel_info['module_name'],
                     containing_dir=PREBUILT_KERNELS_LOCATION,
@@ -768,7 +772,9 @@ class Tracker:
                     preload_libraries=preload_libraries,
                 )
                 self._context.kernels.update(kernels)
-                return _mp.attach_prepare_kernel(kernels)
+                track_kernel = kernels['track_line']
+                track_kernel.prepare_magnet_plans = kernels.get('prepare_magnet_plans')
+                return track_kernel
 
         kernel_info = self._compile_kernel_from_classes(
             context=self._tracker_data_base._buffer.context,
@@ -827,15 +833,18 @@ class Tracker:
         headers.append(TrackFlags.c_header_flag_mapping)
 
         # Magnets are tracked from plans (magnet_plans.py)
-        magnet_classes = _mp.magnet_classes(kernel_element_classes)
+        magnet_kernel_classes = [
+            (ii, cc) for ii, cc in enumerate(kernel_element_classes)
+            if cc._DressingClass._magnet_plan
+        ]
 
         src_lines = []
         # TPSA tracking prepares each magnet in one plan, made once per call
         src_lines.append(
             '#define XT_TPSA_PLAN_DECL '
-            + ('MagnetPlanTpsaStorage magnet_plan_tpsa;' if magnet_classes else '')
+            + ('MagnetPlanTpsaStorage magnet_plan_tpsa;' if magnet_kernel_classes else '')
         )
-        src_lines.append(_mp.plan_source(magnet_classes))
+        src_lines.append(plan_source(magnet_kernel_classes))
         src_lines.append(
             r"""
             /*gpukern*/
@@ -1005,7 +1014,7 @@ class Tracker:
         """
         )
 
-        magnet_ids = [ii for ii, _ in magnet_classes]
+        magnet_ids = [ii for ii, _ in magnet_kernel_classes]
         for ii, cc in enumerate(kernel_element_classes):
             if ii in magnet_ids:
                 continue  # track_line_cases
@@ -1025,7 +1034,7 @@ class Tracker:
             # with a dynamic `isthick` property (e.g. Multipole), `_isthick`
             # can be a field descriptor. The identity check therefore selects
             # only classes whose thickness is statically and literally True.
-            if _mp.static_thick(cc):
+            if vars(cc._DressingClass).get('_isthick') is True:
                 src_lines.append(
                     """
                             #ifdef XTRACK_GLOBAL_XY_LIMIT
@@ -1039,7 +1048,7 @@ class Tracker:
                             break;"""
             )
 
-        src_lines.append(_mp.track_line_cases(magnet_ids))
+        src_lines.append(track_line_cases(magnet_ids))
 
         src_lines.append(
             r"""
@@ -1193,8 +1202,11 @@ class Tracker:
             )
 
         out_kernels = context.build_kernels(**build_kwargs)
+        # Keep preparation with the track kernel: both use the type ids of this build.
+        track_kernel = out_kernels['track_line']
+        track_kernel.prepare_magnet_plans = out_kernels.get('prepare_magnet_plans')
         return {
-            'kernel': _mp.attach_prepare_kernel(out_kernels),
+            'kernel': track_kernel,
             'tracker_element_classes': kernel_element_classes,
             'all_classes': all_classes,
         }
@@ -1248,10 +1260,25 @@ class Tracker:
 
         if particle_data_class is xt.Particles._XoStruct:
             # Magnets are tracked from plans (magnet_plans.py)
-            kernel_descriptions['track_line'].args += _mp.track_line_args()
-            if _mp.magnet_classes(kernel_element_classes):
-                kernel_descriptions['prepare_magnet_plans'] = (
-                    _mp.prepare_kernel_description(tdata_type))
+            kernel_descriptions['track_line'].args += [
+                xo.Arg(MagnetPlanArray, name="magnet_plans"),
+                xo.Arg(xo.Int64, pointer=True, name="magnet_plan_slots"),
+            ]
+            if any(cc._DressingClass._magnet_plan for cc in kernel_element_classes):
+                kernel_descriptions['prepare_magnet_plans'] = xo.Kernel(
+                    c_name='prepare_magnet_plans',
+                    args=[
+                        xo.Arg(xo.Int8, pointer=True, name="buffer"),
+                        xo.Arg(tdata_type, name="tracker_data"),
+                        xo.Arg(MagnetPlanArray, name="magnet_plans"),
+                        xo.Arg(xo.Int64, pointer=True, name="magnet_plan_elements"),
+                        xo.Arg(xo.Int64, name="first_plan"),
+                        xo.Arg(xo.Int64, name="num_plans"),
+                        xo.Arg(xo.Int8, pointer=True, name="io_buffer"),
+                        xo.Arg(xo.UInt64, name="track_flags"),
+                    ],
+                    n_threads='num_plans',
+                )
 
         if include_auxiliary_kernels:
             # Random number generator init kernel
@@ -1785,7 +1812,7 @@ class Tracker:
 
         # The plans of the magnets tracked by this call
         if self._magnet_plans is None:
-            self._magnet_plans = _mp.MagnetPlans(tracker_data, self._context)
+            self._magnet_plans = MagnetPlans(tracker_data, self._context)
         if num_middle_turns > 0 or num_elements_last_turn > 0:
             plan_start, plan_stop = 0, self.num_elements
         else:
@@ -2046,35 +2073,6 @@ class Tracker:
         mask_twiss[:-1] = tt.element_type == 'Marker'
         self._tracker_data_base.mask_markers_for_twiss = mask_twiss
         return mask_twiss
-
-    def get_magnet_plan(self, name, backtrack=False):
-        """Return the plan of a magnet, as ``track`` prepares it, as a nested
-        dict (see ``magnet_plans.MagnetPlan`` for the fields).
-
-        The plan is prepared from the current values of the attributes of the
-        element, for backward tracking if ``backtrack``. Pointers are given as
-        addresses, for information only.
-        """
-        if self.iscollective:
-            raise NotImplementedError(
-                'get_magnet_plan is not available for collective lines')
-        if self.config.XTRACK_TPSA_TRACK:
-            raise NotImplementedError(
-                'TPSA tracking makes its plans at the magnets')
-
-        idx = self.line.element_names.index(name)
-        track_kernel, tracker_data = (
-            self.get_track_kernel_and_data_for_present_config())
-        if self._magnet_plans is None:
-            self._magnet_plans = _mp.MagnetPlans(tracker_data, self._context)
-
-        with xt.line._preserve_track_flags(self.line):
-            self.track_flags.XS_FLAG_BACKTRACK = backtrack
-            track_flags = self.track_flags.get_flags_register()
-        self._magnet_plans.prepare(track_kernel, tracker_data,
-                                   self.io_buffer.buffer, track_flags,
-                                   idx, idx + 1)
-        return self._magnet_plans.read(idx)._to_dict()
 
     def get_track_kernel_and_data_for_present_config(self):
 

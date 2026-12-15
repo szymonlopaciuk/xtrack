@@ -26,8 +26,8 @@ void MagnetEdge_prepare_magnet(
 
     // The other face does nothing (reset)
     const uint8_t backtrack = LocalParticle_check_track_flag(part0, XS_FLAG_BACKTRACK);
-    MagnetFace entry_face = MagnetPlan_new_face(plan, 0, backtrack);
-    MagnetFace exit_face = MagnetPlan_new_face(plan, 1, backtrack);
+    MagnetFace entry_face = MagnetPlan_set_entry_face(plan, backtrack);
+    MagnetFace exit_face = MagnetPlan_set_exit_face(plan, backtrack);
     MagnetFace face = is_exit ? exit_face : entry_face;
     MagnetFace_set_flags(face, MagnetEdgeData_get__flags(el));
     MagnetFace_set_angle(face, MagnetEdgeData_get_face_angle(el));

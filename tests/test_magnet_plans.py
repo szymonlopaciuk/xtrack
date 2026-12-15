@@ -9,7 +9,6 @@ import xobjects as xo
 from xobjects.test_helpers import for_all_test_contexts
 
 import xtrack as xt
-from xtrack import magnet_plans
 
 
 def _line():
@@ -24,41 +23,38 @@ def _line():
     return line
 
 
-def test_get_magnet_plan():
+def test_magnet_plans_after_tracking():
     line = _line()
     line.build_tracker()
+    assert line.tracker._magnet_plans is None
+    particles = line.build_particles()
+    line.track(particles)
+    plans = line.tracker._magnet_plans
 
-    plan = line.tracker.get_magnet_plan('q')
+    plan = plans.get(0)._to_dict()
     np.testing.assert_array_equal(plan['field']['knorm'], [0, 0.3, 0, 0])
     assert plan['body']['length'] == 1.0
     assert plan['transform']['rot_s_rad'] == 0.1
     assert plan['is_thick'] == 1
 
-    # The plan follows the attributes
+    # Reading preserves the last prepared values; tracking refreshes them.
     line['q'].k1 = 0.5
-    plan = line.tracker.get_magnet_plan('q')
+    np.testing.assert_array_equal(plans.get(0).field.knorm, [0, 0.3, 0, 0])
+    line.track(particles)
+    plan = plans.get(0)._to_dict()
     np.testing.assert_array_equal(plan['field']['knorm'], [0, 0.5, 0, 0])
 
     # Faces in the order they are crossed
-    forward = line.tracker.get_magnet_plan('b')
+    forward = plans.get(1)._to_dict()
     assert forward['first_face']['is_exit_face'] == 0
     assert forward['first_face']['angle'] == 0.02
-    backward = line.tracker.get_magnet_plan('b', backtrack=True)
+    line.track(particles, backtrack=True)
+    backward = plans.get(1)._to_dict()
     assert backward['first_face']['is_exit_face'] == 1
     assert backward['body']['length'] == -2.0
 
     with pytest.raises(ValueError):
-        line.tracker.get_magnet_plan('m')
-
-
-def test_magnet_classes_of_structs_and_elements():
-    # A kernel lists xobjects structs; a prebuilt kernel's metadata lists the elements
-    elements = [xt.ACDipole, xt.Bend, xt.Drift, xt.Quadrupole]
-    expected = [(1, xt.Bend), (3, xt.Quadrupole)]
-    assert magnet_plans.magnet_classes(elements) == expected
-    structs = [cc._XoStruct for cc in elements]
-    assert magnet_plans.magnet_classes(structs) == [
-        (ii, cc._XoStruct) for ii, cc in expected]
+        plans.get(2)
 
 
 @for_all_test_contexts
